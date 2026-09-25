@@ -3,6 +3,12 @@ declare namespace NodeJS {
     // Resend
     RESEND_WEBHOOK_SECRET: string;
 
+    // Reconcile (optional)
+    RESEND_API_KEY?: string;
+    RESEND_WEBHOOK_ID?: string;
+    RESEND_API_URL?: string;
+    CRON_SECRET?: string;
+
     // Supabase
     SUPABASE_URL?: string;
     SUPABASE_SERVICE_ROLE_KEY?: string;

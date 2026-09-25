@@ -21,6 +21,7 @@ Or use [Docker](#docker): `docker pull ghcr.io/resend/resend-webhooks-ingester`
 - [Development & Testing](#development--testing)
 - [Deployment](#deployment)
 - [Configuring Resend Webhooks](#configuring-resend-webhooks)
+- [Reconciling Missed Events](#reconciling-missed-events)
 - [API Reference](#api-reference)
 - [Data Retention](#data-retention)
 - [Troubleshooting](#troubleshooting)
@@ -426,6 +427,32 @@ This is a standard Next.js application:
 5. Click **Create**
 6. Copy the **Signing Secret** and add it as `RESEND_WEBHOOK_SECRET`
 
+## Reconciling Missed Events
+
+Resend retries failed deliveries for about 28 hours. If your endpoint or database is down longer than that, those events never reach your database. The optional reconcile route recovers them: it lists recent events for your webhook, finds the ones missing from your database, and asks Resend to replay them. Replays go through the normal webhook route, so they are verified and deduplicated like any other delivery.
+
+Currently available for the PostgreSQL connector (including PlanetScale Postgres) at `GET /postgresql/reconcile`.
+
+Set these environment variables:
+
+| Variable | Description |
+|----------|-------------|
+| `RESEND_API_KEY` | A Resend API key with full access |
+| `RESEND_WEBHOOK_ID` | The ID of the webhook to reconcile |
+| `CRON_SECRET` | Random string; requests must send `Authorization: Bearer <CRON_SECRET>` |
+
+Then call the route on a schedule. On Vercel, add a `vercel.json` (Vercel sends the `CRON_SECRET` header automatically; Hobby plans allow one run per day, which the 3-day lookback covers):
+
+```json
+{
+  "crons": [{ "path": "/postgresql/reconcile", "schedule": "0 6 * * *" }]
+}
+```
+
+Events younger than 10 minutes are skipped (they may still be retrying), and events older than 3 days are not checked. Requests to Resend are throttled to stay under the API rate limit. If a single replay fails, the run continues and reports it in `failed`; the next run tries it again.
+
+Resend does not deliver to a disabled webhook, and it disables endpoints that keep failing. If the webhook is disabled, reconcile returns `409` without replaying anything: re-enable the webhook in the Resend dashboard, then run it again.
+
 ## Project Structure
 
 ```
@@ -434,6 +461,7 @@ src/
 │   ├── page.tsx              # Empty root page
 │   ├── supabase/route.ts     # Supabase connector
 │   ├── postgresql/route.ts   # PostgreSQL connector
+│   ├── postgresql/reconcile/route.ts # PostgreSQL reconcile route
 │   ├── neon/route.ts         # Neon serverless connector
 │   ├── mysql/route.ts        # MySQL connector
 │   ├── planetscale/route.ts  # PlanetScale connector
@@ -443,7 +471,9 @@ src/
 │   └── clickhouse/route.ts   # ClickHouse connector
 ├── lib/
 │   ├── verify-webhook.ts     # Svix signature verification
-│   └── webhook-handler.ts    # Shared webhook handling logic
+│   ├── webhook-handler.ts    # Shared webhook handling logic
+│   ├── reconcile.ts          # Finds and replays missed events
+│   └── reconcile-handler.ts  # Shared reconcile route logic
 ├── types/
 │   └── webhook.ts            # TypeScript types for webhook payloads
 └── env.d.ts                  # Environment variable types
@@ -464,6 +494,8 @@ tests/
 │   ├── fixtures.ts           # Sample event payloads
 │   ├── db-clients.ts         # DB clients for assertions
 │   └── test-factory.ts       # Shared test cases
+├── unit/
+│   └── reconcile.test.ts
 └── integration/
     ├── mongodb.test.ts
     ├── supabase.test.ts
@@ -492,6 +524,22 @@ Receives and stores Resend webhook events.
 | `400` | Missing headers or unknown event type |
 | `401` | Invalid webhook signature |
 | `500` | Server error (triggers Resend retry) |
+
+### `GET /{connector}/reconcile`
+
+Replays events missing from the database. Available for `postgresql`. See [Reconciling Missed Events](#reconciling-missed-events).
+
+**Required Headers:**
+- `Authorization: Bearer <CRON_SECRET>`
+
+**Responses:**
+| Status | Description |
+|--------|-------------|
+| `200` | `{ checked, replayed, failed }` counts for this run (`replayed` = replays queued with Resend) |
+| `401` | Missing or wrong `CRON_SECRET` |
+| `404` | Reconcile not configured (`RESEND_WEBHOOK_ID` unset) |
+| `409` | The Resend webhook is disabled; re-enable it first |
+| `500` | Missing `CRON_SECRET` or `RESEND_API_KEY`, or the run failed |
 
 ## Security Considerations
 
